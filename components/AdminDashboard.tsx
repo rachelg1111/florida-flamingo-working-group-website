@@ -1,6 +1,8 @@
 'use client';
 
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
+import AdminAccount from '@/components/AdminAccount';
+import {AdminReviewActivity,ReviewSummary,type SightingActivity} from '@/components/AdminReviewActivity';
 import AdminSightingsMap from '@/components/AdminSightingsMap';
 
 declare global {
@@ -20,7 +22,7 @@ type Sighting={
   sighting_date:string;sighting_time:string|null;location_description:string;latitude:number|null;longitude:number|null;
   flamingo_count:number;bands_or_tags:string|null;behavior:string|null;notes:string|null;consent_research:boolean;
   consent_photo_use:boolean;status:string;internal_notes:string|null;source:string;legacy_id:string|null;import_batch_id:string|null;
-  sighting_photos:Photo[];
+  sighting_photos:Photo[];activity?:SightingActivity;
 };
 type ImportBatch={
   id:string;filename:string;source_label:string|null;imported_by:string;created_at:string;completed_at:string|null;
@@ -83,9 +85,13 @@ export default function AdminDashboard(){
   const [loginSent,setLoginSent]=useState(false);
   const [loginError,setLoginError]=useState('');
   const [loading,setLoading]=useState(true);
-  const [tab,setTab]=useState<'sightings'|'map'|'import'|'history'|'inquiries'|'users'>('sightings');
+  const [tab,setTab]=useState<'sightings'|'map'|'import'|'history'|'inquiries'|'users'|'account'>('sightings');
   const [rows,setRows]=useState<Sighting[]>([]);
   const [selected,setSelected]=useState<Sighting|null>(null);
+  const [viewError,setViewError]=useState(false);
+  const viewRequest=useRef(0);
+  const activeId=useRef('');
+  const detail=useRef<HTMLElement>(null);
   const [search,setSearch]=useState('');
   const [status,setStatus]=useState('');
   const [source,setSource]=useState('');
@@ -105,8 +111,20 @@ export default function AdminDashboard(){
 
   useEffect(()=>{
     const hash=new URLSearchParams(window.location.hash.replace(/^#/,''));
+    const query=new URLSearchParams(window.location.search);
     const access=hash.get('access_token'),refresh=hash.get('refresh_token');
     if(access){localStorage.setItem(ACCESS_KEY,access);if(refresh)localStorage.setItem(REFRESH_KEY,refresh);history.replaceState(null,'',window.location.pathname);}
+    const message=hash.get('message')||query.get('message')||'';
+    const failed=hash.has('error')||query.has('error');
+    const emailChange=hash.get('type')==='email_change'||query.get('type')==='email_change';
+    if(failed||/confirm|email/i.test(message)||emailChange){
+      const info=failed?'That email link is invalid or has expired. Request a new link.'
+        :message?'Check your other inbox and open any remaining confirmation link to finish changing your email.'
+        :'Email confirmed. Use your new address the next time you sign in.';
+      setLoginError(info);
+      setNotice(info);
+      history.replaceState(null,'',window.location.pathname);
+    }
     checkSession();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
@@ -119,7 +137,7 @@ export default function AdminDashboard(){
   async function api(action:string,payload:any={},retry=true){
     let token=localStorage.getItem(ACCESS_KEY);if(!token)throw new Error('Sign in required.');
     let res=await fetch('/api/admin',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...payload})});
-    if(res.status===401&&retry){token=await refreshSession();if(token)return api(action,payload,false);}
+    if((res.status===401||(action==='me'&&res.status===403))&&retry){token=await refreshSession();if(token)return api(action,payload,false);}
     const data=await res.json();if(!res.ok)throw new Error(data.error||'Request failed.');return data;
   }
   async function editorApi(action:string,payload:any={},retry=true){
@@ -152,11 +170,18 @@ export default function AdminDashboard(){
     }catch(e){setLoginError(e instanceof Error?e.message:'Unable to send sign-in link.');}
     finally{setBusy(false);}
   }
-  function logout(){localStorage.removeItem(ACCESS_KEY);localStorage.removeItem(REFRESH_KEY);setAdmin(null);setRows([]);setSelected(null);}
+  function logout(){
+    viewRequest.current++;
+    localStorage.removeItem(ACCESS_KEY);localStorage.removeItem(REFRESH_KEY);
+    setLoginSent(false);setLoginError('');setEmail('');setNotice('');setTab('sightings');
+    setAdmin(null);setRows([]);setSelected(null);setPhotoFiles([]);setViewError(false);
+  }
 
   async function loadSightings(_a=admin){
-    if(!_a)return;setBusy(true);setNotice('');
-    try{const d=await api('listSightings',{search,status,source});setRows(d.rows);if(selected){const fresh=d.rows.find((r:Sighting)=>r.id===selected.id);if(fresh)setSelected(fresh);}}
+    if(!_a)return;setBusy(true);
+    try{const d=await api('listSightings',{search,status,source});setRows(d.rows);
+      if(d.activityUnavailable)setNotice('Review history is temporarily unavailable.');
+      setSelected(current=>current?(d.rows.find((r:Sighting)=>r.id===current.id)??current):null);}
     catch(e){setNotice(e instanceof Error?e.message:'Could not load sightings.');}
     finally{setBusy(false);}
   }
@@ -183,19 +208,39 @@ export default function AdminDashboard(){
     catch(e){setNotice(e instanceof Error?e.message:'Access update failed.');}
     finally{setBusy(false);}
   }
+  // Only explicit opens count. Loading the list, filtering and saving do not.
+  async function openSighting(record:Sighting){
+    const request=++viewRequest.current;
+    activeId.current=record.id;
+    setSelected({...record});setPhotoFiles([]);setTab('sightings');setViewError(false);setNotice('');
+    requestAnimationFrame(()=>{
+      if(request===viewRequest.current && detail.current && window.matchMedia('(max-width: 1024px)').matches){
+        detail.current.scrollIntoView({block:'start'});
+      }
+    });
+    try{
+      const result=await editorApi('viewSighting',{id:record.id});
+      const apply=(row:Sighting)=>row.id===record.id?{...row,activity:result.activity,status:result.status}:row;
+      setRows(list=>list.map(row=>request===viewRequest.current||row.id!==activeId.current?apply(row):row));
+      if(request===viewRequest.current)setSelected(current=>current?apply(current):null);
+    }catch{
+      if(request===viewRequest.current)setViewError(true);
+    }
+  }
+
   async function saveStatus(nextStatus:string){
     if(!selected||nextStatus===selected.status)return;
-    const previousStatus=selected.status;
-    setSelected({...selected,status:nextStatus});setBusy(true);setNotice('');
+    viewRequest.current++;
+    setBusy(true);setNotice('');
     try{
-      await editorApi('updateStatus',{id:selected.id,status:nextStatus});
-      await loadSightings();
+      const result=await editorApi('updateStatus',{id:selected.id,status:nextStatus});
+      const apply=(row:Sighting)=>row.id===selected.id
+        ?{...row,status:result.status,activity:result.activity}:row;
+      setSelected(current=>current?apply(current):null);
+      setRows(list=>list.map(apply).filter(row=>row.id!==selected.id||!status||status===result.status));
       setNotice('Status updated — '+statusLabel(nextStatus)+'.');
     }
-    catch(e){
-      setSelected(current=>current&&current.id===selected.id?{...current,status:previousStatus}:current);
-      setNotice(e instanceof Error?e.message:'Status update failed.');
-    }
+    catch(e){setNotice(e instanceof Error?e.message:'Status update failed.');}
     finally{setBusy(false);}
   }
   async function saveSelected(){
@@ -274,19 +319,22 @@ export default function AdminDashboard(){
 
   return <section className="container section admin-shell">
     <div className="admin-top"><div><p className="eyebrow">FFWG SIGHTINGS SYSTEM</p><h1>Admin dashboard</h1><p className="admin-muted">Signed in as {admin.email} · {admin.role}</p></div><button className="button small navy" onClick={logout}>Sign out</button></div>
-    <div className="admin-tabs"><button className={tab==='sightings'?'active':''} onClick={()=>setTab('sightings')}>Sightings</button><button className={tab==='map'?'active':''} onClick={()=>setTab('map')}>Interactive map</button><button className={tab==='import'?'active':''} onClick={()=>setTab('import')}>Import sightings</button><button className={tab==='history'?'active':''} onClick={()=>setTab('history')}>Import history</button>{admin.role!=='reviewer'&&<button className={tab==='inquiries'?'active':''} onClick={()=>setTab('inquiries')}>Inquiries</button>}{admin.role==='owner'&&<button className={tab==='users'?'active':''} onClick={()=>setTab('users')}>User access</button>}</div>
+    <div className="admin-tabs"><button className={tab==='sightings'?'active':''} onClick={()=>setTab('sightings')}>Sightings</button><button className={tab==='map'?'active':''} onClick={()=>setTab('map')}>Interactive map</button><button className={tab==='import'?'active':''} onClick={()=>setTab('import')}>Import sightings</button><button className={tab==='history'?'active':''} onClick={()=>setTab('history')}>Import history</button>{admin.role!=='reviewer'&&<button className={tab==='inquiries'?'active':''} onClick={()=>setTab('inquiries')}>Inquiries</button>}{admin.role==='owner'&&<button className={tab==='users'?'active':''} onClick={()=>setTab('users')}>User access</button>}<button className={tab==='account'?'active':''} onClick={()=>{setNotice('');setTab('account');}}>My account</button></div>
     {notice&&<div className="admin-notice">{notice}</div>}
 
+    {tab==='account'&&<AdminAccount currentEmail={admin.email} requestChange={address=>api('requestEmailChange',{email:address})} signOut={logout}/>}
     {tab==='sightings'&&<>
       <div className="admin-stats"><div><strong>{stats.total}</strong><span>Loaded sightings</span></div><div><strong>{stats.newCount}</strong><span>New</span></div><div><strong>{stats.verified}</strong><span>Verified</span></div><div><strong>{stats.photos}</strong><span>Photos</span></div></div>
       <div className="admin-toolbar"><input placeholder="Search name, location, notes" value={search} onChange={e=>setSearch(e.target.value)}/><select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['new','reviewing','verified','unverified','duplicate','archived'].map(v=><option key={v} value={v}>{statusLabel(v)}</option>)}</select><select value={source} onChange={e=>setSource(e.target.value)}><option value="">All sources</option><option value="website">Website</option><option value="spreadsheet_import">Spreadsheet</option><option value="manual_admin">Manual</option></select><button className="button small navy" onClick={()=>loadSightings()} disabled={busy}>Apply</button><button className="button small" onClick={exportCsv} disabled={busy}>Export CSV</button></div>
       <div className="admin-grid">
-        <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Date</th><th>Location</th><th>Birds</th><th>Source</th><th>Status</th><th>Photos</th></tr></thead><tbody>{rows.map(r=><tr key={r.id} className={selected?.id===r.id?'selected':''} onClick={()=>{setSelected({...r});setPhotoFiles([]);}}><td>{fmtDate(r.sighting_date)}</td><td>{r.location_description}</td><td>{r.flamingo_count}</td><td>{sourceLabel(r.source)}</td><td><span className={'status-pill '+r.status}>{statusLabel(r.status)}</span></td><td>{r.sighting_photos?.length||0}</td></tr>)}</tbody></table></div>
-        <aside className="admin-detail">{selected?<><div className="admin-detail-head"><div><p className="eyebrow">SIGHTING</p><h2>{selected.reference_no?'FFWG-'+new Date(selected.submitted_at).getFullYear()+'-'+String(selected.reference_no).padStart(5,'0'):'Imported record'}</h2></div></div><div className="admin-edit-grid"><label>Date<input type="date" value={selected.sighting_date} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,sighting_date:e.target.value})}/></label><label>Local time<input type="time" value={(selected.sighting_time||'').slice(0,5)} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,sighting_time:e.target.value||null})}/></label><label className="full">Location<input value={selected.location_description} disabled={admin.role==='reviewer'} maxLength={500} onChange={e=>setSelected({...selected,location_description:e.target.value})}/></label><label>Latitude<input type="number" step="any" value={selected.latitude??''} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,latitude:e.target.value===''?null:Number(e.target.value)})}/></label><label>Longitude<input type="number" step="any" value={selected.longitude??''} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,longitude:e.target.value===''?null:Number(e.target.value)})}/></label><p className="field-help full">Exact coordinates stay private and are only visible to authorized dashboard members.</p><label>Flamingos<input type="number" min="1" max="10000" value={selected.flamingo_count} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,flamingo_count:Number(e.target.value)})}/></label><label>Bands / tags<input value={selected.bands_or_tags||''} disabled={admin.role==='reviewer'} maxLength={5000} onChange={e=>setSelected({...selected,bands_or_tags:e.target.value})}/></label><label className="full">Behavior<textarea rows={3} value={selected.behavior||''} disabled={admin.role==='reviewer'} maxLength={5000} onChange={e=>setSelected({...selected,behavior:e.target.value})}/></label><label className="full">Notes<textarea rows={4} value={selected.notes||''} disabled={admin.role==='reviewer'} maxLength={5000} onChange={e=>setSelected({...selected,notes:e.target.value})}/></label></div><dl><dt>Observer</dt><dd>{selected.observer_name}{selected.observer_email?<><br/><small>{selected.observer_email}</small></>:null}</dd><dt>Source</dt><dd>{sourceLabel(selected.source)}{selected.legacy_id?' · '+selected.legacy_id:''}</dd><dt>Research consent</dt><dd>{selected.consent_research?'Yes':'No'}</dd><dt>Education / photo use</dt><dd>{selected.consent_photo_use?'Yes':'No'}</dd><dt>Public map</dt><dd>{selected.status!=='verified'?'Not public until verified':selected.latitude!=null&&selected.longitude!=null?'Visible using privacy-shifted coordinates':'Uses approximate location from the submitted location description'}</dd></dl><div className="admin-photos"><h3>Photos ({selected.sighting_photos?.length||0}/3)</h3>{selected.sighting_photos?.map(p=><div className="admin-photo-row" key={p.id}><button onClick={()=>openPhoto(p)}>{p.original_filename} <span>View ↗</span></button>{admin.role!=='reviewer'&&<button className="admin-photo-remove" onClick={()=>removePhoto(p)} aria-label={'Remove '+p.original_filename}>Remove</button>}</div>)}{admin.role!=='reviewer'&&(selected.sighting_photos?.length||0)<3&&<label className="upload-field">Add photos<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple onChange={e=>setPhotoFiles(Array.from(e.target.files||[]).slice(0,3-(selected.sighting_photos?.length||0)))}/><small>{photoFiles.length?photoFiles.map(f=>f.name).join(', '):'Up to '+(3-(selected.sighting_photos?.length||0))+' more; 20 MB each.'}</small></label>}</div><label>Status<select value={selected.status} disabled={busy} onChange={e=>saveStatus(e.target.value)}>{['new','reviewing','verified','unverified','duplicate','archived'].map(v=><option key={v} value={v}>{statusLabel(v)}</option>)}</select><small>Status changes save immediately.</small></label><label>Internal notes<textarea rows={5} value={selected.internal_notes||''} onChange={e=>setSelected({...selected,internal_notes:e.target.value})}/></label><div className="admin-record-actions"><button className="button navy" onClick={saveSelected} disabled={busy}>{busy?'Updating…':'Update'}</button>{admin.role!=='reviewer'&&<button className="admin-danger-button" onClick={deleteSelected} disabled={busy}>Delete sighting</button>}</div></>:<div className="admin-empty">Select a sighting to review its details.</div>}</aside>
+        <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Date</th><th>Location</th><th>Birds</th><th>Source</th><th>Status</th><th>Photos</th></tr></thead><tbody>{rows.map(r=><tr key={r.id} className={selected?.id===r.id?'selected':''} tabIndex={0} onClick={()=>openSighting(r)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openSighting(r);}}}><td>{fmtDate(r.sighting_date)}</td><td>{r.location_description}</td><td>{r.flamingo_count}</td><td>{sourceLabel(r.source)}</td><td><span className={'status-pill '+r.status}>{statusLabel(r.status)}</span><ReviewSummary verified={r.status==='verified'} activity={r.activity}/></td><td>{r.sighting_photos?.length||0}</td></tr>)}</tbody></table></div>
+        <aside ref={detail} className="admin-detail" style={{scrollMarginTop:100}}>{selected?<><div className="admin-detail-head"><div><p className="eyebrow">SIGHTING</p><h2>{selected.reference_no?'FFWG-'+new Date(selected.submitted_at).getFullYear()+'-'+String(selected.reference_no).padStart(5,'0'):'Imported record'}</h2></div></div>
+          <AdminReviewActivity activity={selected.activity} verified={selected.status==='verified'} error={viewError}/>
+          <div className="admin-edit-grid"><label>Date<input type="date" value={selected.sighting_date} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,sighting_date:e.target.value})}/></label><label>Local time<input type="time" value={(selected.sighting_time||'').slice(0,5)} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,sighting_time:e.target.value||null})}/></label><label className="full">Location<input value={selected.location_description} disabled={admin.role==='reviewer'} maxLength={500} onChange={e=>setSelected({...selected,location_description:e.target.value})}/></label><label>Latitude<input type="number" step="any" value={selected.latitude??''} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,latitude:e.target.value===''?null:Number(e.target.value)})}/></label><label>Longitude<input type="number" step="any" value={selected.longitude??''} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,longitude:e.target.value===''?null:Number(e.target.value)})}/></label><p className="field-help full">Exact coordinates stay private and are only visible to authorized dashboard members.</p><label>Flamingos<input type="number" min="1" max="10000" value={selected.flamingo_count} disabled={admin.role==='reviewer'} onChange={e=>setSelected({...selected,flamingo_count:Number(e.target.value)})}/></label><label>Bands / tags<input value={selected.bands_or_tags||''} disabled={admin.role==='reviewer'} maxLength={5000} onChange={e=>setSelected({...selected,bands_or_tags:e.target.value})}/></label><label className="full">Behavior<textarea rows={3} value={selected.behavior||''} disabled={admin.role==='reviewer'} maxLength={5000} onChange={e=>setSelected({...selected,behavior:e.target.value})}/></label><label className="full">Notes<textarea rows={4} value={selected.notes||''} disabled={admin.role==='reviewer'} maxLength={5000} onChange={e=>setSelected({...selected,notes:e.target.value})}/></label></div><dl><dt>Observer</dt><dd>{selected.observer_name}{selected.observer_email?<><br/><small>{selected.observer_email}</small></>:null}</dd><dt>Source</dt><dd>{sourceLabel(selected.source)}{selected.legacy_id?' · '+selected.legacy_id:''}</dd><dt>Research consent</dt><dd>{selected.consent_research?'Yes':'No'}</dd><dt>Education / photo use</dt><dd>{selected.consent_photo_use?'Yes':'No'}</dd><dt>Public map</dt><dd>{selected.status!=='verified'?'Not public until verified':selected.latitude!=null&&selected.longitude!=null?'Visible using privacy-shifted coordinates':'Uses approximate location from the submitted location description'}</dd></dl><div className="admin-photos"><h3>Photos ({selected.sighting_photos?.length||0}/3)</h3>{selected.sighting_photos?.map(p=><div className="admin-photo-row" key={p.id}><button onClick={()=>openPhoto(p)}>{p.original_filename} <span>View ↗</span></button>{admin.role!=='reviewer'&&<button className="admin-photo-remove" onClick={()=>removePhoto(p)} aria-label={'Remove '+p.original_filename}>Remove</button>}</div>)}{admin.role!=='reviewer'&&(selected.sighting_photos?.length||0)<3&&<label className="upload-field">Add photos<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple onChange={e=>setPhotoFiles(Array.from(e.target.files||[]).slice(0,3-(selected.sighting_photos?.length||0)))}/><small>{photoFiles.length?photoFiles.map(f=>f.name).join(', '):'Up to '+(3-(selected.sighting_photos?.length||0))+' more; 20 MB each.'}</small></label>}</div><label>Status<select value={selected.status} disabled={busy} onChange={e=>saveStatus(e.target.value)}>{['new','reviewing','verified','unverified','duplicate','archived'].map(v=><option key={v} value={v}>{statusLabel(v)}</option>)}</select><small>Status changes save immediately.</small></label><label>Internal notes<textarea rows={5} value={selected.internal_notes||''} onChange={e=>setSelected({...selected,internal_notes:e.target.value})}/></label><div className="admin-record-actions"><button className="button navy" onClick={saveSelected} disabled={busy}>{busy?'Updating…':'Update'}</button>{admin.role!=='reviewer'&&<button className="admin-danger-button" onClick={deleteSelected} disabled={busy}>Delete sighting</button>}</div></>:<div className="admin-empty">Select a sighting to review its details.</div>}</aside>
       </div>
     </>}
 
-    {tab==='map'&&<AdminSightingsMap sightings={rows} onOpenRecord={id=>{const record=rows.find(r=>r.id===id);if(record)setSelected({...record});setTab('sightings');}}/>}
+    {tab==='map'&&<AdminSightingsMap sightings={rows} onOpenRecord={id=>{const record=rows.find(r=>r.id===id);if(record)openSighting(record);}}/>}
 
     {tab==='import'&&<div className="admin-import">
       <div className="admin-card"><p className="eyebrow">BULK IMPORT</p><h2>Import historical sightings</h2><p>Upload a CSV or Excel file. Nothing is written until validation is complete and you confirm the import.</p><label className="upload-field">Choose CSV or Excel<input type="file" accept=".csv,.xlsx,.xls" onChange={e=>e.target.files?.[0]&&loadFile(e.target.files[0])}/></label>{fileName&&<p><strong>{fileName}</strong> · {sheetRows.length} data rows loaded</p>}</div>

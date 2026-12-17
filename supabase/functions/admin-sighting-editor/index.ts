@@ -92,23 +92,17 @@ export default {
       const id = clean(value("id"));
       if (!id) return json({ error: "Missing sighting id." }, 400);
 
-      if (action === "updateStatus") {
+      if (action === "updateStatus" || action === "viewSighting") {
+        const viewing = action === "viewSighting";
         const status = clean(value("status"));
-        if (!allowedStatuses.includes(status)) return json({ error: "Choose a valid status." }, 400);
-
-        const { data, error } = await ctx.supabaseAdmin
-          .from("sightings")
-          .update({ status })
-          .eq("id", id)
-          .select("id")
-          .maybeSingle();
+        if (!viewing && !allowedStatuses.includes(status)) return json({ error: "Choose a valid status." }, 400);
+        const { data, error } = await ctx.supabaseAdmin.rpc("ffwg_review_sighting", {
+          p_id: id, p_actor: admin.email, p_action: viewing ? "view" : "status",
+          p_status: viewing ? null : status,
+        });
         if (error) throw error;
         if (!data) return json({ error: "Sighting not found." }, 404);
-        await audit(ctx, admin.email, "update_sighting_status", id, {
-          fields: ["status"],
-          status,
-        });
-        return json({ ok: true, status });
+        return json({ ok: true, ...data });
       }
 
       if (action === "updateSighting") {
