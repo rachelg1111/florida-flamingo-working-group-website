@@ -2,7 +2,7 @@
 import { withSupabase } from "npm:@supabase/server";
 
 type AdminRole = "owner" | "admin" | "reviewer";
-const allowedStatuses = ["new","reviewing","verified","unverified","duplicate","archived"];
+const allowedStatuses = ["new","reviewing","needs_info","verified","unverified","duplicate","archived"];
 const allowedContactStatuses = ["new","reviewing","responded","closed","spam"];
 
 const clean = (v: unknown) => String(v ?? "").trim();
@@ -65,8 +65,10 @@ function normalizeRow(row:any[],mapping:Record<string,number>){
 async function adminIdentity(ctx:any){
   const email=normEmail(ctx.userClaims?.email);
   if(!email)return null;
-  const {data,error}=await ctx.supabaseAdmin.from("admin_allowlist").select("email,role,active").eq("email",email).eq("active",true).maybeSingle();
+  const {data,error}=await ctx.supabaseAdmin.from("admin_allowlist").select("email,role,active,owner_user_id").eq("email",email).eq("active",true).maybeSingle();
   if(error||!data)return null;
+  const subject=ctx.jwtClaims?.sub ?? ctx.userClaims?.sub ?? ctx.userClaims?.id;
+  if(data.role==="owner"&&(!subject||data.owner_user_id!==subject))return null;
   return {email:data.email,role:data.role as AdminRole};
 }
 async function existingKeys(ctx:any){
@@ -88,7 +90,12 @@ export default {
     if(req.method!=="POST")return Response.json({error:"Method not allowed."},{status:405});
     try{
       const body=await req.json(); const action=clean(body.action);
-      if(action==="me") return Response.json({email:admin.email,role:admin.role});
+      if(action==="me"){
+        const {data,error}=await ctx.supabaseAdmin.from("ffwg_mail_settings").select("enabled_at").maybeSingle();
+        // If the setting cannot be read, require a preview before status changes.
+        const observerMailEnabled=!!error||!data||!!(data.enabled_at&&Date.parse(data.enabled_at)<=Date.now());
+        return Response.json({email:admin.email,role:admin.role,observerMailEnabled});
+      }
 
       if(action==="requestEmailChange"){
         const email=normEmail(body.email);
@@ -127,19 +134,41 @@ export default {
         return Response.json({rows:data||[]});
       }
 
-      if(action==="updateAdmin"){
+      if(action==="addAdmin"||action==="updateAdmin"){
         if(admin.role!=="owner")return Response.json({error:"User access is restricted to the owner."},{status:403});
-        const email=normEmail(body.email),role=clean(body.role),active=body.active===true;
-        if(!email||!["admin","reviewer"].includes(role))return Response.json({error:"Invalid user access update."},{status:400});
+        const email=normEmail(body.email),role=clean(body.role),adding=action==="addAdmin";
         if(email===admin.email)return Response.json({error:"Owner access cannot be changed here."},{status:400});
-        const {data:target,error:targetError}=await ctx.supabaseAdmin.from("admin_allowlist").select("email,role").eq("email",email).maybeSingle();
-        if(targetError)throw targetError;
-        if(!target)return Response.json({error:"User was not found."},{status:404});
-        if(target.role==="owner")return Response.json({error:"Owner access cannot be changed here."},{status:400});
-        const {error}=await ctx.supabaseAdmin.from("admin_allowlist").update({role,active}).eq("email",email);
+        if(email.length>254||!/^[a-z0-9_+.%'-]+@[a-z0-9-]+(?:[.][a-z0-9-]+)+$/.test(email)
+          ||!["admin","reviewer"].includes(role)||(!adding&&typeof body.active!=="boolean")){
+          return Response.json({error:"Choose an admin or reviewer and a valid email address."},{status:400});
+        }
+        // Use the caller's client. The database independently compares auth.uid()
+        // with the pinned owner, regardless of any values supplied in the request.
+        const {error}=await ctx.supabase.rpc("ffwg_manage_access",{
+          p_create:adding,p_email:email,p_role:role,p_active:adding||body.active
+        });
+        if(error?.code==="23505")return Response.json({error:"This address is already listed. Edit its existing entry below."},{status:409});
+        if(error?.code==="P0002")return Response.json({error:"Member not found. Refresh the list."},{status:404});
+        if(error?.code==="42501")return Response.json({error:"Only the site owner can manage access."},{status:403});
+        if(error?.code==="22023")return Response.json({error:"Invalid access change."},{status:400});
         if(error)throw error;
-        await ctx.supabaseAdmin.from("admin_audit_log").insert({admin_email:admin.email,action:"update_admin_access",entity_type:"admin_allowlist",entity_id:email,details:{role,active}});
         return Response.json({ok:true});
+      }
+
+      if(action==="previewObserverMail"){
+        const event=clean(body.event),id=clean(body.id),message=clean(body.message);
+        if(!id&&admin.role!=="owner")return Response.json({error:"Only the owner can review sample emails."},{status:403});
+        if(message&&admin.role==="reviewer")return Response.json({error:"Only admins can add a message."},{status:403});
+        if(!["submitted","reviewing","needs_info","verified","unverified"].includes(event)
+          ||message.length>800||(event==="submitted"&&(id||message))){
+          return Response.json({error:"Invalid email preview."},{status:400});
+        }
+        const {data,error}=await ctx.supabaseAdmin.rpc("ffwg_preview_observer_mail",{
+          p_event:event,p_id:id||null,p_message:message||null
+        });
+        if(error)throw error;
+        if(!data)return Response.json({error:"Sighting not found."},{status:404});
+        return Response.json(data);
       }
 
       if(action==="listContactInquiries"){
@@ -182,7 +211,12 @@ export default {
       if(action==="updateSighting"){
         const id=clean(body.id),status=clean(body.status),internal_notes=clean(body.internal_notes).slice(0,10000);
         if(!id||!allowedStatuses.includes(status))return Response.json({error:"Invalid update."},{status:400});
+        const message=clean(body.observer_message);
+        if(message&&admin.role==="reviewer")return Response.json({error:"Only admins can add a message."},{status:403});
+        if(message&&(message.length>800||!["reviewing","needs_info","verified","unverified"].includes(status)))
+          return Response.json({error:"Invalid observer message."},{status:400});
         const {data,error}=await ctx.supabaseAdmin.rpc("ffwg_review_sighting",{
+          ...(message?{p_message:message}:{}),
           p_id:id,p_actor:admin.email,p_action:"status_and_notes",p_status:status,p_notes:internal_notes
         });
         if(error)throw error;

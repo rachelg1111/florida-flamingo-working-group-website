@@ -2,6 +2,7 @@
 
 // FFWG private research map
 
+import {sightingStatuses,statusLabel} from '@/components/AdminObserverMail';
 import {useEffect,useMemo,useRef,useState} from 'react';
 
 declare global {
@@ -35,7 +36,7 @@ const leafletCss='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
 const leafletJs='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
 
 function sourceLabel(v:string){return v==='website'?'Website':v==='spreadsheet_import'?'Spreadsheet':'Manual';}
-function statusLabel(v:string){return v.charAt(0).toUpperCase()+v.slice(1).replace('_',' ');}
+
 function formatDate(v:string){try{return new Date(v+'T12:00:00').toLocaleDateString();}catch{return v}}
 
 async function ensureLeaflet(){
@@ -130,7 +131,7 @@ export default function AdminSightingsMap({sightings,onOpenRecord}:Props){
     <div className="admin-map-toolbar">
       <label>From<input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label>
       <label>To<input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label>
-      <label>Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['new','reviewing','verified','unverified','duplicate','archived'].map(v=><option value={v} key={v}>{statusLabel(v)}</option>)}</select></label>
+      <label>Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{sightingStatuses.map(v=><option value={v} key={v}>{statusLabel(v)}</option>)}</select></label>
       <label>Source<select value={source} onChange={e=>setSource(e.target.value)}><option value="">All sources</option><option value="website">Website</option><option value="spreadsheet_import">Spreadsheet</option><option value="manual_admin">Manual</option></select></label>
       <label>Minimum birds<input type="number" min="1" value={minimumBirds} onChange={e=>setMinimumBirds(e.target.value)} placeholder="Any"/></label>
       <label className="admin-map-check"><input type="checkbox" checked={bandsOnly} onChange={e=>setBandsOnly(e.target.checked)}/><span>Bands/tags only</span></label>

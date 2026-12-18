@@ -1,7 +1,7 @@
 import { withSupabase } from "npm:@supabase/server";
 
 type AdminRole = "owner" | "admin" | "reviewer";
-const allowedStatuses = ["new", "reviewing", "verified", "unverified", "duplicate", "archived"];
+const allowedStatuses = ["new", "reviewing", "needs_info", "verified", "unverified", "duplicate", "archived"];
 const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
 const maxPhotoBytes = 20 * 1024 * 1024;
 const corsHeaders = {
@@ -58,11 +58,13 @@ async function adminIdentity(ctx: any) {
   if (!email) return null;
   const { data, error } = await ctx.supabaseAdmin
     .from("admin_allowlist")
-    .select("email,role,active")
+    .select("email,role,active,owner_user_id")
     .eq("email", email)
     .eq("active", true)
     .maybeSingle();
   if (error || !data) return null;
+  const subject = ctx.jwtClaims?.sub ?? ctx.userClaims?.sub ?? ctx.userClaims?.id;
+  if (data.role === "owner" && (!subject || data.owner_user_id !== subject)) return null;
   return { email: data.email, role: data.role as AdminRole };
 }
 
@@ -96,7 +98,13 @@ export default {
         const viewing = action === "viewSighting";
         const status = clean(value("status"));
         if (!viewing && !allowedStatuses.includes(status)) return json({ error: "Choose a valid status." }, 400);
+        const message = viewing ? "" : clean(value("observer_message"));
+        if (message && admin.role === "reviewer") return json({ error: "Only admins can add a message." }, 403);
+        if (message && (message.length > 800 || !["reviewing","needs_info","verified","unverified"].includes(status))) {
+          return json({ error: "Invalid observer message." }, 400);
+        }
         const { data, error } = await ctx.supabaseAdmin.rpc("ffwg_review_sighting", {
+          ...(message ? { p_message: message } : {}),
           p_id: id, p_actor: admin.email, p_action: viewing ? "view" : "status",
           p_status: viewing ? null : status,
         });
