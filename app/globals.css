@@ -150,3 +150,30 @@ main,.container,.header-inner,.public-map,.public-map-layout,.admin-map-layout,.
 .followup-form [role=alert]{color:#93391c}
 @media(max-width:980px){.admin-top{flex-direction:column}.admin-session{flex-shrink:1}.team-inbox{left:0;right:auto}}
 @media(max-width:640px){.team-inbox{width:min(360px,calc(100vw - 48px))}.team-bell{font-size:13px;gap:6px;padding:9px}.admin-session{gap:8px}.followup-form{padding:18px}}
+
+/* Contact inquiries share the timestamps and viewer history used for sightings. */
+.inquiry-list{grid-template-columns:minmax(0,1fr);gap:14px}
+.inquiry-card{scroll-margin-top:110px;overflow-wrap:anywhere}
+.inquiry-card:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.inquiry-head,.inquiry-actions,.inquiry-meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px}
+.inquiry-head{justify-content:space-between}
+.inquiry-head>div{min-width:0;flex:1 1 310px}
+.inquiry-head .eyebrow,.inquiry-head p{margin:0}
+.inquiry-meta,.inquiry-head small{font:13px/1.5 var(--sans);color:var(--muted)}
+.inquiry-meta{gap:5px 12px;font-variant-numeric:tabular-nums}
+.inquiry-meta .responded{background:#dff3e7;color:#17643c}
+.inquiry-head h3{font:normal 1.55rem/1.25 var(--serif);margin:10px 0 4px}
+.inquiry-head small{display:block;margin-top:3px}
+.inquiry-toggle{background:transparent;border:1px solid var(--line);border-radius:6px;color:var(--green);font-weight:700;font-size:14px;padding:10px 15px;min-height:42px}
+.inquiry-toggle:hover{background:#f2f7f4}
+.inquiry-details,.inquiry-fields{display:grid;align-items:start;gap:18px}
+.inquiry-details{grid-template-columns:minmax(0,2fr) minmax(240px,1fr);margin-top:14px}
+.inquiry-details .review-activity,.inquiry-message p:first-child{margin:0}
+.inquiry-message p{white-space:pre-wrap}
+.inquiry-message p.admin-muted{margin:10px 0 0;line-height:1.5}
+.inquiry-fields,.inquiry-actions{grid-column:1/-1}
+.inquiry-fields{border-top:1px solid var(--line);padding-top:16px;grid-template-columns:minmax(180px,1fr) minmax(0,3fr)}
+.inquiry-fields label,.inquiry-fields textarea,.inquiry-fields select{min-width:0;width:100%}
+.inquiry-actions [role=status]{font-size:14px;color:var(--green)}
+.inquiry-list [role=alert]{color:#8a332b}
+@media(max-width:740px){.inquiry-details,.inquiry-fields{grid-template-columns:minmax(0,1fr);gap:14px}.inquiry-card .button,.inquiry-actions button{width:100%}}

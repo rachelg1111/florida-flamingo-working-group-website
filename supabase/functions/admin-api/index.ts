@@ -183,20 +183,40 @@ export default {
       }
 
       if(action==="listContactInquiries"){
-        let query=ctx.supabaseAdmin.from("contact_inquiries").select("id,reference_no,submitted_at,name,email,topic,message,status,internal_notes").order("submitted_at",{ascending:false}).limit(500);
+        // A list read is never an inquiry view. Keep older clients usable during rollout.
+        const columns=body.summaryOnly===true?"id,reference_no,submitted_at,name,topic,status":
+          "id,reference_no,submitted_at,name,email,topic,message,status,internal_notes";
+        let query=ctx.supabaseAdmin.from("contact_inquiries").select(columns).order("submitted_at",{ascending:false}).limit(500);
         if(clean(body.id))query=query.eq("id",clean(body.id));
         const {data,error}=await query;
         if(error)throw error;
-        return Response.json({rows:data||[]});
+        const rows=data||[];
+        if(!rows.length||body.summaryOnly!==true)return Response.json({rows});
+        const {data:activity,error:lookupError}=await ctx.supabaseAdmin.rpc("ffwg_inquiry_activity",{
+          p_ids:rows.map((row:any)=>row.id)
+        });
+        if(lookupError)return Response.json({rows,activityUnavailable:true});
+        const byId=new Map((activity||[]).map((a:any)=>[a.inquiry_id,a] as const));
+        return Response.json({rows:rows.map((row:any)=>({...row,activity:byId.get(row.id)}))});
       }
 
-      if(action==="updateContactInquiry"){
-        const id=clean(body.id),status=clean(body.status),internal_notes=clean(body.internal_notes).slice(0,10000);
-        if(!id||!allowedContactStatuses.includes(status))return Response.json({error:"Invalid inquiry update."},{status:400});
-        const {error}=await ctx.supabaseAdmin.from("contact_inquiries").update({status,internal_notes}).eq("id",id);
+      if(action==="viewContactInquiry"||action==="updateContactInquiry"){
+        const viewing=action==="viewContactInquiry";
+        const id=clean(body.id),status=clean(body.status),notes=clean(body.internal_notes);
+        if(!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)||
+            (!viewing&&(!allowedContactStatuses.includes(status)||notes.length>10000))){
+          return Response.json({error:"Invalid inquiry request."},{status:400});
+        }
+        const {data,error}=await ctx.supabaseAdmin.rpc("ffwg_review_inquiry",{
+          p_id:id,p_actor:admin.email,p_action:viewing?"view":"save",
+          p_status:viewing?null:status,p_notes:viewing?null:notes,
+          p_revision:viewing||body.revision==null?null:clean(body.revision)
+        });
+        if(error?.code==="42501")return Response.json({error:"Not authorized."},{status:403});
         if(error)throw error;
-        await ctx.supabaseAdmin.from("admin_audit_log").insert({admin_email:admin.email,action:"update_contact_inquiry",entity_type:"contact_inquiry",entity_id:id,details:{status}});
-        return Response.json({ok:true});
+        if(!data)return Response.json({error:"Inquiry not found."},{status:404});
+        if(data.conflict)return Response.json({error:"A teammate updated this inquiry. Copy any notes you want to keep, then collapse and reopen it to see the latest version."},{status:409});
+        return Response.json({ok:true,row:data});
       }
 
       if(action==="listSightings"){

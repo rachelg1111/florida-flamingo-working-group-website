@@ -4,16 +4,28 @@ export type SightingActivity = {
   viewers: {email: string; at: string; count: number}[];
 };
 
-const eastern = new Intl.DateTimeFormat('en-US', {
+export const eastern = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric',
   hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
 });
 
-function Stamp({email, at}: {email: string; at: string}) {
+export function Stamp({email, at}: {email: string; at: string}) {
   return <>
     <span>{email === 'system' ? 'System correction' : email}</span>
     <time dateTime={at}>{eastern.format(new Date(at))}</time>
   </>;
+}
+
+export function ViewedBy({viewers}: Pick<SightingActivity,'viewers'>) {
+  return <div>
+    <h3>Viewed by</h3>
+    {viewers.length ? <ul>
+      {viewers.map(v => <li key={v.email}>
+        <Stamp email={v.email} at={v.at}/>
+        {v.count > 1 && <small>{v.count} views · latest shown</small>}
+      </li>)}
+    </ul> : <span>No views recorded yet</span>}
+  </div>;
 }
 
 export function ReviewSummary({activity, verified}: {activity?: SightingActivity; verified: boolean}) {
@@ -39,15 +51,7 @@ export function AdminReviewActivity({activity, verified, error}: {
           ? <Stamp email={activity.verified_by} at={activity.verified_at}/>
           : <span>Verifier not recorded</span>}
       </div>}
-      <div>
-        <h3>Viewed by</h3>
-        {activity.viewers.length ? <ul>
-          {activity.viewers.map(v => <li key={v.email}>
-            <Stamp email={v.email} at={v.at}/>
-            {v.count > 1 && <small>{v.count} views · latest shown</small>}
-          </li>)}
-        </ul> : <span>No views recorded yet</span>}
-      </div>
+      <ViewedBy viewers={activity.viewers}/>
     </> : <span>Review history unavailable</span>}
   </section>;
 }
