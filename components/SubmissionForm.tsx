@@ -98,7 +98,7 @@ export default function SubmissionForm({kind,live}:{kind:'sighting'|'contact';li
  return <form ref={form} className="submission-form" onSubmit={submit} encType="multipart/form-data">
   {!live&&<div className="form-notice"><strong>Review mode — nothing is sent.</strong><p>You can try the form and its confirmation screen. For an actual {sighting?'sighting':'inquiry'}, <a href={currentUrl}>use the current FFWG website</a>.</p></div>}
   <p className="required-note">Fields marked * are required.</p>
-  <fieldset><legend>{sighting?'1. About you':'Your details'}</legend><div className="field-grid"><label>Your name *<input name="name" autoComplete="name" required maxLength={120}/></label><label>Email{sighting?' (optional)':' *'}<input name="email" type="email" autoComplete="email" required={!sighting} maxLength={254}/></label></div></fieldset>
+  <fieldset><legend>{sighting?'1. About you':'Your details'}</legend><div className="field-grid"><label>Your name *<input name="name" autoComplete="name" required maxLength={120}/></label><label>Email{sighting?' (optional)':' *'}<input name="email" type="email" autoComplete="email" required={!sighting} maxLength={254}/>{sighting&&<small className="field-help">We may email you about this report. Leave blank if you prefer no email.</small>}</label></div></fieldset>
 
   {sighting?<><fieldset><legend>2. Your observation</legend>
    <div className="field-grid">
