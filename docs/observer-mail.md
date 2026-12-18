@@ -25,6 +25,12 @@ The website records completed sighting submissions (even without an email), new 
 
 Team email is independent of observer delivery. Only the mailbox job can claim an alert using `public.ffwg_claim_team_alert()` and acknowledge its UUID and Gmail message ID using `public.ffwg_finish_team_alert`. The current owner, admins and reviewers are included by BCC at claim time. An announcement contains the type and an authenticated dashboard link, without the public submission text or personal details. Hold uncertain outcomes for a Sent check. No previous submissions are imported into the inbox. Pausing or restarting team email changes only `team_enabled_at`.
 
+## Contact inquiries
+
+Opening a particular inquiry from the list or a notification records the signed-in member and time. Each person's most recent view and total count appear in Eastern time. Loading the dashboard, refreshing the list and marking an alert read do not count as views.
+
+**Reply by email** opens the member's configured mail app. Check its From field before sending. It does not grant mailbox access, confirm delivery or copy the message to the dashboard. After sending, select **Responded** and save. **Marked responded by** records the member who saved that status. Editing notes and closing the inquiry preserve the last response stamp. Older saves without a recorded status transition only show who saved them.
+
 ## Access
 
 The signed-in owner can add members and change access in **Admin → User access**. The authenticated database operation verifies the Auth user ID pinned to the sole owner. A confirmed email change preserves the same identity. Adding a member does not send an invitation. Members request their own sign-in link.

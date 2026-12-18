@@ -5,6 +5,7 @@ import TeamAlerts,{FollowUpThread,rememberAlert,clearAlert,type ObserverUpdate} 
 import AdminAddMember from '@/components/AdminAddMember';
 import {AdminObserverMail,ObserverStatus,sightingStatuses,statusLabel} from '@/components/AdminObserverMail';
 import AdminAccount from '@/components/AdminAccount';
+import AdminInquiries,{type InquiryPanel} from '@/components/AdminInquiries';
 import {AdminReviewActivity,ReviewSummary,type SightingActivity} from '@/components/AdminReviewActivity';
 import AdminSightingsMap from '@/components/AdminSightingsMap';
 
@@ -32,7 +33,6 @@ type ImportBatch={
   status:string;rows_total:number;rows_valid:number;rows_imported:number;rows_rejected:number;
 };
 type AdminMember={email:string;role:'owner'|'admin'|'reviewer';active:boolean;added_at:string};
-type ContactInquiry={id:string;reference_no:number;submitted_at:string;name:string;email:string;topic:string;message:string;status:'new'|'reviewing'|'responded'|'closed'|'spam';internal_notes:string|null};
 
 const fields=[
   ['sighting_date','Sighting date *'],['location_description','Location *'],['flamingo_count','Flamingo count *'],
@@ -100,7 +100,7 @@ export default function AdminDashboard(){
   const [source,setSource]=useState('');
   const [imports,setImports]=useState<ImportBatch[]>([]);
   const [users,setUsers]=useState<AdminMember[]>([]);
-  const [inquiries,setInquiries]=useState<ContactInquiry[]>([]);
+  const inquiries=useRef<InquiryPanel>(null);
   const [notice,setNotice]=useState('');
   const [busy,setBusy]=useState(false);
   const [photoFiles,setPhotoFiles]=useState<File[]>([]);
@@ -160,7 +160,7 @@ export default function AdminDashboard(){
   }
   async function checkSession(){
     setLoading(true);
-    try{const data=await api('me');setAdmin(data);await Promise.all([loadSightings(data),loadImports(data),data.role==='owner'?loadAdmins(data):Promise.resolve(),loadInquiries(data)]);}
+    try{const data=await api('me');setAdmin(data);await Promise.all([loadSightings(data),loadImports(data),data.role==='owner'?loadAdmins(data):Promise.resolve()]);}
     catch{localStorage.removeItem(ACCESS_KEY);localStorage.removeItem(REFRESH_KEY);setAdmin(null);}
     finally{setLoading(false);}
   }
@@ -196,16 +196,6 @@ export default function AdminDashboard(){
   async function loadAdmins(_a=admin){
     if(_a?.role!=='owner')return;
     try{const d=await api('listAdmins');setUsers(d.rows);}catch(e){setNotice(e instanceof Error?e.message:'Could not load user access.');}
-  }
-  async function loadInquiries(_a=admin){
-    if(!_a)return;
-    try{const d=await api('listContactInquiries');setInquiries(d.rows);}catch(e){setNotice(e instanceof Error?e.message:'Could not load inquiries.');}
-  }
-  async function saveInquiry(inquiry:ContactInquiry){
-    setBusy(true);setNotice('');
-    try{await api('updateContactInquiry',{id:inquiry.id,status:inquiry.status,internal_notes:inquiry.internal_notes||''});setNotice('Inquiry updated.');await loadInquiries();}
-    catch(e){setNotice(e instanceof Error?e.message:'Inquiry update failed.');}
-    finally{setBusy(false);}
   }
   async function addMember(address:string,role:string){
     setBusy(true);setNotice('');
@@ -337,11 +327,9 @@ export default function AdminDashboard(){
       <div className="admin-session">
         <TeamAlerts api={api} busy={busy} navigate={async entry=>{
           if(entry.inquiry_id){
-            const item=(await api('listContactInquiries',{id:entry.inquiry_id})).rows[0] as ContactInquiry;
-            if(!item)throw Error('Unavailable');
-            setInquiries(items=>[item,...items.filter(i=>i.id!==item.id)]);
+            if(!inquiries.current)throw new Error('Inquiries are unavailable.');
+            await inquiries.current.open(entry.inquiry_id);
             setNotice('');setTab('inquiries');
-            requestAnimationFrame(()=>document.getElementById('inquiry-'+item.id)?.scrollIntoView({block:'start'}));
           }else if(entry.sighting_id){
             const report=(await api('listSightings',{id:entry.sighting_id})).rows[0] as Sighting;
             if(!report)throw Error('Unavailable');
@@ -357,7 +345,7 @@ export default function AdminDashboard(){
         <button className="button small navy" onClick={logout}>Sign out</button>
       </div>
     </div>
-    <div className="admin-tabs"><button className={tab==='sightings'?'active':''} onClick={()=>setTab('sightings')}>Sightings</button><button className={tab==='map'?'active':''} onClick={()=>setTab('map')}>Interactive map</button>{admin.role!=='reviewer'&&<><button className={tab==='import'?'active':''} onClick={()=>setTab('import')}>Import sightings</button><button className={tab==='history'?'active':''} onClick={()=>setTab('history')}>Import history</button></>}<button className={tab==='inquiries'?'active':''} onClick={()=>setTab('inquiries')}>Inquiries</button>{admin.role==='owner'&&<button className={tab==='users'?'active':''} onClick={()=>setTab('users')}>User access</button>}{admin.role==='owner'&&<button className={tab==='mail'?'active':''} onClick={()=>{setTab('mail');setNotice('');}}>Observer emails</button>}<button className={tab==='account'?'active':''} onClick={()=>{setNotice('');setTab('account');}}>My account</button></div>
+    <div className="admin-tabs"><button className={tab==='sightings'?'active':''} onClick={()=>setTab('sightings')}>Sightings</button><button className={tab==='map'?'active':''} onClick={()=>setTab('map')}>Interactive map</button>{admin.role!=='reviewer'&&<><button className={tab==='import'?'active':''} onClick={()=>setTab('import')}>Import sightings</button><button className={tab==='history'?'active':''} onClick={()=>setTab('history')}>Import history</button></>}<button className={tab==='inquiries'?'active':''} onClick={()=>{setNotice('');setTab('inquiries');}}>Inquiries</button>{admin.role==='owner'&&<button className={tab==='users'?'active':''} onClick={()=>setTab('users')}>User access</button>}{admin.role==='owner'&&<button className={tab==='mail'?'active':''} onClick={()=>{setTab('mail');setNotice('');}}>Observer emails</button>}<button className={tab==='account'?'active':''} onClick={()=>{setNotice('');setTab('account');}}>My account</button></div>
     {notice&&<div className="admin-notice">{notice}</div>}
 
     {tab==='mail'&&admin.role==='owner'&&<AdminObserverMail api={api}/>}
@@ -385,7 +373,7 @@ export default function AdminDashboard(){
       {validation&&<div className="admin-card"><h3>Validation results</h3><div className="admin-stats"><div><strong>{validation.summary.total}</strong><span>Total rows</span></div><div><strong>{validation.summary.valid}</strong><span>Ready</span></div><div><strong>{validation.summary.rejected}</strong><span>Skipped</span></div></div><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Row</th><th>Date</th><th>Location</th><th>Birds</th><th>Result</th></tr></thead><tbody>{validation.preview.map((r:any)=><tr key={r.row}><td>{r.row}</td><td>{r.data.sighting_date||'—'}</td><td>{r.data.location_description||'—'}</td><td>{r.data.flamingo_count??'—'}</td><td>{r.valid?'Ready':r.errors.join('; ')}</td></tr>)}</tbody></table></div>{validation.summary.valid>0&&<button className="button coral" onClick={commitImport} disabled={busy}>Import {validation.summary.valid} valid rows</button>}</div>}
     </div>}
 
-    {tab==='inquiries'&&<div className="admin-import"><div className="admin-card"><p className="eyebrow">CONTACT FORM</p><h2>Inquiries</h2><p>Reviewers and admins can see each inquiry. Save the status and internal notes so the team knows who has responded.</p></div>{inquiries.length===0?<div className="admin-card"><p>No inquiries yet.</p></div>:inquiries.map(q=><div className="admin-card" key={q.id} id={'inquiry-'+q.id} style={{scrollMarginTop:110}}><p className="eyebrow">{'FFWG-C-'+new Date(q.submitted_at).getUTCFullYear()+'-'+String(q.reference_no).padStart(5,'0')} · {new Date(q.submitted_at).toLocaleString()}</p><h2>{q.topic}</h2><p><strong>From:</strong> {q.name} · <a href={'mailto:'+q.email}>{q.email}</a></p><p style={{whiteSpace:'pre-wrap'}}>{q.message}</p><div className="mapping-grid"><label>Status<select value={q.status} disabled={busy} onChange={e=>setInquiries(inquiries.map(x=>x.id===q.id?{...x,status:e.target.value as ContactInquiry['status']}:x))}>{['new','reviewing','responded','closed','spam'].map(v=><option key={v} value={v}>{statusLabel(v)}</option>)}</select></label><label>Internal notes<textarea rows={3} value={q.internal_notes||''} disabled={busy} onChange={e=>setInquiries(inquiries.map(x=>x.id===q.id?{...x,internal_notes:e.target.value}:x))}/></label></div><a className="button small" href={'mailto:'+q.email+'?subject='+encodeURIComponent('Florida Flamingo Working Group: '+q.topic)}>Reply by email</a> <button className="button small navy" onClick={()=>saveInquiry(q)} disabled={busy}>Save inquiry</button></div>)}</div>}
+    <AdminInquiries ref={inquiries} active={tab==='inquiries'} api={api}/>
 
     {tab==='users'&&admin.role==='owner'&&<div className="admin-card"><p className="eyebrow">DASHBOARD ACCESS</p><h2>User access</h2><p>Reviewers can edit sightings, add photos, handle inquiries, write observer messages and export records. Only admins and the owner can delete sightings or photos, import data or roll back imports. Only you can add members and change their access.</p><AdminAddMember busy={busy} add={addMember}/><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Added</th><th></th></tr></thead><tbody>{users.map(u=><tr key={u.email}><td>{u.email}</td><td><select aria-label={'Role for '+u.email} value={u.role} disabled={u.role==='owner'||busy} onChange={e=>setUsers(users.map(x=>x.email===u.email?{...x,role:e.target.value as AdminMember['role']}:x))}>{u.role==='owner'&&<option value="owner">Owner</option>}<option value="reviewer">Reviewer</option><option value="admin">Admin</option></select></td><td><select aria-label={'Status for '+u.email} value={u.active?'active':'inactive'} disabled={u.role==='owner'||busy} onChange={e=>setUsers(users.map(x=>x.email===u.email?{...x,active:e.target.value==='active'}:x))}><option value="active">Active</option><option value="inactive">Inactive</option></select></td><td>{new Date(u.added_at).toLocaleDateString()}</td><td>{u.role!=='owner'&&<button className="admin-link-button" onClick={()=>saveAdminAccess(u)} disabled={busy}>Save</button>}</td></tr>)}</tbody></table></div></div>}
 

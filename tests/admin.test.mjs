@@ -229,8 +229,56 @@ test('reviewers can edit the record and add photos but never delete or run an im
   assert.equal((await edit(post({action:'updateSighting',id:'id',location_description:'Lagoon',sighting_date:'2026-01-01',flamingo_count:4}),ctx)).status,200);
   assert.equal(writes.sightings.flamingo_count,4);
   assert.equal((await admin(post({action:'listContactInquiries'}),ctx)).status,200);
-  assert.equal((await admin(post({action:'updateContactInquiry',id:'id',status:'reviewing'}),ctx)).status,200);
-  assert.equal(writes.contact_inquiries.status,'reviewing');
+  const id=crypto.randomUUID();
+  ctx.supabaseAdmin.rpc=async (name,args)=>{writes.activity={name,...args};return {data:{id,status:args.p_status}};};
+  assert.equal((await admin(post({action:'updateContactInquiry',id,status:'reviewing'}),ctx)).status,200);
+  assert.equal(writes.activity.name,'ffwg_review_inquiry');
+  assert.equal(writes.activity.p_actor,'reviewer@example.org');
+  assert.equal(writes.activity.p_status,'reviewing');
+  assert.equal(writes.activity.p_action,'save');
+});
+
+test('inquiry summaries load stamps without opening messages or fetching notes',async()=>{
+  const admin=handler('admin-api');
+  const ctx=actor('admin','member');
+  const id=crypto.randomUUID();
+  const prev=ctx.supabaseAdmin.from;
+  const calls=[];
+  ctx.supabaseAdmin.from=name=>name==='admin_allowlist'?prev(name):{
+    select(columns){assert.equal(name,'contact_inquiries');assert.equal(columns,'id,reference_no,submitted_at,name,topic,status');return this;},
+    order(){return this;},limit(){return {data:[{id,topic:'General inquiry'}]};}
+  };
+  ctx.supabaseAdmin.rpc=async(name,args)=>{
+    calls.push([name,...args.p_ids]);
+    return {data:[{inquiry_id:id,viewers:[],revision:'0'}]};
+  };
+  const result=await admin(post({action:'listContactInquiries',summaryOnly:true}),ctx);
+  assert.deepEqual((await result.json()).rows[0].activity,{inquiry_id:id,viewers:[],revision:'0'});
+  assert.deepEqual(calls,[['ffwg_inquiry_activity',id]]);
+});
+
+test('inquiry views are explicit, use only the signed-in actor and cannot send or change status',async()=>{
+  const api=handler('admin-api'),id=crypto.randomUUID(),calls=[];
+  const request={action:'viewContactInquiry',id,status:'responded',internal_notes:'edit',p_actor:'other@example.org'};
+  const rpc=async(name,args)=>{calls.push({name,...args});return {data:{id,activity:{viewers:[]}}};};
+  for(const email of ['inactive@example.org','outsider@example.org']){
+    assert.equal((await api(post(request),context(rpc,email))).status,403);
+  }
+  assert.equal((await api(post({...request,id:'bad'}),context(rpc))).status,400);
+  assert.equal((await api(post(request),context(rpc))).status,200);
+  assert.deepEqual(calls,[{name:'ffwg_review_inquiry',p_actor:member.email,p_id:id,p_action:'view',p_notes:null,p_status:null,p_revision:null}]);
+  assert.equal((await api(post(request),context(async()=>({data:null})))).status,404);
+});
+
+test('inquiry status and note edits pass the original revision to prevent stale overwrites',async()=>{
+  const api=handler('admin-api'),id=crypto.randomUUID(),calls=[];
+  const request={action:'updateContactInquiry',id,status:'responded',revision:'15',email:'other@example.org',internal_notes:'staff only'};
+  const rpc=async(name,args)=>{calls.push({name,...args});return {data:{conflict:true}};};
+  for(const bad of [{status:'verified'},{internal_notes:'X'.repeat(10001)}]){
+    assert.equal((await api(post({...request,...bad}),context(rpc))).status,400);
+  }
+  assert.equal((await api(post(request),context(rpc))).status,409);
+  assert.deepEqual(calls,[{name:'ffwg_review_inquiry',p_actor:member.email,p_id:id,p_action:'save',p_notes:'staff only',p_status:'responded',p_revision:'15'}]);
 });
 
 test('inbox reads use the verified user identity and reject invalid alert IDs',async()=>{
