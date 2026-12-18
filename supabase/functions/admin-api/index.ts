@@ -69,7 +69,7 @@ async function adminIdentity(ctx:any){
   if(error||!data)return null;
   const subject=ctx.jwtClaims?.sub ?? ctx.userClaims?.sub ?? ctx.userClaims?.id;
   if(data.role==="owner"&&(!subject||data.owner_user_id!==subject))return null;
-  return {email:data.email,role:data.role as AdminRole};
+  return {email:data.email,role:data.role as AdminRole,subject};
 }
 async function existingKeys(ctx:any){
   const {data}=await ctx.supabaseAdmin.from("sightings").select("sighting_date,location_description,flamingo_count,legacy_id,source").limit(10000);
@@ -158,7 +158,6 @@ export default {
       if(action==="previewObserverMail"){
         const event=clean(body.event),id=clean(body.id),message=clean(body.message);
         if(!id&&admin.role!=="owner")return Response.json({error:"Only the owner can review sample emails."},{status:403});
-        if(message&&admin.role==="reviewer")return Response.json({error:"Only admins can add a message."},{status:403});
         if(!["submitted","reviewing","needs_info","verified","unverified"].includes(event)
           ||message.length>800||(event==="submitted"&&(id||message))){
           return Response.json({error:"Invalid email preview."},{status:400});
@@ -171,15 +170,27 @@ export default {
         return Response.json(data);
       }
 
+      if(action==="teamInbox"){
+        if(!admin.subject)return Response.json({error:"Sign in again to view notifications."},{status:403});
+        const find=clean(body.find),read=clean(body.read);
+        const uuid=/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+        if((find&&!uuid.test(find))||(read&&!uuid.test(read)))return Response.json({error:"Invalid notification."},{status:400});
+        const {data,error}=await ctx.supabaseAdmin.rpc("ffwg_team_inbox",{
+          p_user:admin.subject,p_actor:admin.email,p_find:find||null,p_read:read||null
+        });
+        if(error)throw error;
+        return Response.json(data);
+      }
+
       if(action==="listContactInquiries"){
-        if(admin.role==="reviewer")return Response.json({error:"Inquiry access requires an admin role."},{status:403});
-        const {data,error}=await ctx.supabaseAdmin.from("contact_inquiries").select("id,reference_no,submitted_at,name,email,topic,message,status,internal_notes").order("submitted_at",{ascending:false}).limit(500);
+        let query=ctx.supabaseAdmin.from("contact_inquiries").select("id,reference_no,submitted_at,name,email,topic,message,status,internal_notes").order("submitted_at",{ascending:false}).limit(500);
+        if(clean(body.id))query=query.eq("id",clean(body.id));
+        const {data,error}=await query;
         if(error)throw error;
         return Response.json({rows:data||[]});
       }
 
       if(action==="updateContactInquiry"){
-        if(admin.role==="reviewer")return Response.json({error:"Inquiry access requires an admin role."},{status:403});
         const id=clean(body.id),status=clean(body.status),internal_notes=clean(body.internal_notes).slice(0,10000);
         if(!id||!allowedContactStatuses.includes(status))return Response.json({error:"Invalid inquiry update."},{status:400});
         const {error}=await ctx.supabaseAdmin.from("contact_inquiries").update({status,internal_notes}).eq("id",id);
@@ -189,8 +200,9 @@ export default {
       }
 
       if(action==="listSightings"){
-        let q=ctx.supabaseAdmin.from("sightings").select("id,reference_no,submitted_at,observer_name,observer_email,sighting_date,sighting_time,location_description,latitude,longitude,flamingo_count,bands_or_tags,behavior,notes,consent_research,consent_photo_use,status,internal_notes,source,legacy_id,import_batch_id,sighting_photos(id,storage_path,original_filename,mime_type,size_bytes)").order("sighting_date",{ascending:false}).limit(500);
+        let q=ctx.supabaseAdmin.from("sightings").select("id,reference_no,submitted_at,observer_name,observer_email,sighting_date,sighting_time,location_description,latitude,longitude,flamingo_count,bands_or_tags,behavior,notes,consent_research,consent_photo_use,status,internal_notes,source,legacy_id,import_batch_id,sighting_photos(id,storage_path,original_filename,mime_type,size_bytes),followups:ffwg_followups(id,submitted_at,message,photos)").order("sighting_date",{ascending:false}).limit(500);
         const status=clean(body.status),source=clean(body.source),search=clean(body.search).replace(/[,()]/g," ").slice(0,80);
+        if(clean(body.id))q=q.eq("id",clean(body.id));
         if(status)q=q.eq("status",status); if(source)q=q.eq("source",source);
         if(search)q=q.or(`observer_name.ilike.%${search}%,location_description.ilike.%${search}%,notes.ilike.%${search}%`);
         const {data,error}=await q; if(error)throw error;
@@ -212,7 +224,6 @@ export default {
         const id=clean(body.id),status=clean(body.status),internal_notes=clean(body.internal_notes).slice(0,10000);
         if(!id||!allowedStatuses.includes(status))return Response.json({error:"Invalid update."},{status:400});
         const message=clean(body.observer_message);
-        if(message&&admin.role==="reviewer")return Response.json({error:"Only admins can add a message."},{status:403});
         if(message&&(message.length>800||!["reviewing","needs_info","verified","unverified"].includes(status)))
           return Response.json({error:"Invalid observer message."},{status:400});
         const {data,error}=await ctx.supabaseAdmin.rpc("ffwg_review_sighting",{
@@ -235,7 +246,10 @@ export default {
         const id=clean(body.id); if(!id)return Response.json({error:"Missing sighting id."},{status:400});
         const {data:photoRows,error:photoLookupError}=await ctx.supabaseAdmin.from("sighting_photos").select("storage_path").eq("sighting_id",id);
         if(photoLookupError)throw photoLookupError;
-        const paths=(photoRows||[]).map((p:any)=>p.storage_path).filter(Boolean);
+        const {data:followups,error:followupError}=await ctx.supabaseAdmin.from("ffwg_followups").select("photos").eq("sighting_id",id);
+        if(followupError)throw followupError;
+        const paths=[...(photoRows||[]),...(followups||[]).flatMap((f:any)=>f.photos||[])]
+          .map((p:any)=>p.storage_path).filter(Boolean);
         if(paths.length){
           const {error:storageError}=await ctx.supabaseAdmin.storage.from("sighting-photos").remove(paths);
           if(storageError)throw storageError;
@@ -247,6 +261,7 @@ export default {
       }
 
       if(action==="listImports"){
+        if(admin.role==="reviewer")return Response.json({error:"Importer access requires an admin role."},{status:403});
         const {data,error}=await ctx.supabaseAdmin.from("sighting_import_batches").select("*").order("created_at",{ascending:false}).limit(100); if(error)throw error;
         return Response.json({rows:data||[]});
       }

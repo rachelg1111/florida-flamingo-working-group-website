@@ -135,16 +135,15 @@ export default {
         return json(origin, { error: "Your photos could not be stored, so the sighting was not submitted. Please try again." }, 502);
       }
 
-      // Queue the receipt only after every photo and its metadata are saved.
-      // An email failure must never cause a second submission.
-      if (email) {
+      // Announce only completed submissions, including those with no email.
+      // This RPC deduplicates retries and separately checks receipt eligibility.
+      for (let attempt=0; attempt<2; attempt++) {
         try {
-          const { error } = await ctx.supabaseAdmin.rpc("ffwg_queue_observer_mail", {
-            p_id: rows.id, p_event: "submitted",
-          });
-          if (error) console.error("receipt queue failed", error.code);
+          const { error } = await ctx.supabaseAdmin.rpc("ffwg_complete_sighting", { p_id: rows.id });
+          if (!error) break;
+          if (attempt) console.error("sighting notification failed", error.code);
         } catch {
-          console.error("receipt queue unavailable");
+          if (attempt) console.error("sighting notification unavailable");
         }
       }
       return json(origin, { reference: `FFWG-${new Date(rows.submitted_at).getUTCFullYear()}-${String(rows.reference_no).padStart(5,"0")}` }, 200);

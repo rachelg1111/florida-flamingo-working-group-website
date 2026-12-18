@@ -17,7 +17,7 @@ function handler(name, {fetch} = {}) {
     require: module => {
       assert.equal(module, 'npm:@supabase/server');
       return {withSupabase: (config, callback) => {
-        assert.equal(config.auth,name==='submit-sighting'?'none':'user');
+        assert.equal(config.auth,['submit-sighting','observer-followup'].includes(name)?'none':'user');
         return callback;
       }};
     }
@@ -158,7 +158,8 @@ test('sample previews are owner-only and never queue a message or stamp a view',
   const calls=[];
   const rpc=async(name,params)=>{calls.push({name,...params});return {data:{enabled:false}};};
   assert.equal((await api(post(body),context(rpc))).status,403);
-  assert.equal((await api(post({...body, id:'test'}),context(rpc))).status,403);
+  assert.equal((await api(post({...body, id:'test'}),context(rpc))).status,200);
+  assert.equal(calls.pop().p_id,'test');
   const owner=actor('owner','pinned');
   owner.supabaseAdmin.rpc=rpc;
   assert.equal((await api(post({...body,event:'archived'}),owner)).status,400);
@@ -166,23 +167,22 @@ test('sample previews are owner-only and never queue a message or stamp a view',
   assert.deepEqual(calls,[{name:'ffwg_preview_observer_mail',p_event:'verified',p_message:'Thanks!',p_id:null}]);
 });
 
-test('both review paths keep private notes separate and restrict personal messages',async()=>{
+test('reviewers can write a personal message separately from private notes on both review paths',async()=>{
   const calls=[];
   for(const [file,action] of [['admin-api','updateSighting'],['admin-sighting-editor','updateStatus']]){
     const api=handler(file);
     const body={id:'test',action,status:'needs_info',internal_notes:'Private',observer_message:'A clearer photo would help.'};
-    assert.equal((await api(post(body),context())).status,403);
-    const admin=actor('admin','ordinary');
+    const admin=actor('reviewer','ordinary');
     admin.supabaseAdmin.rpc=async(name,params)=>{calls.push({name,...params});return {data:{status:'needs_info'}};};
     assert.equal((await api(post({...body,observer_message:'a'.repeat(801)}),admin)).status,400);
     assert.equal((await api(post(body),admin)).status,200);
     assert.equal(calls.at(-1).p_message,body.observer_message);
-    assert.equal(calls.at(-1).p_actor,'admin@example.org');
+    assert.equal(calls.at(-1).p_actor,'reviewer@example.org');
     assert.equal(calls.at(-1).p_notes,file==='admin-api'?body.internal_notes:undefined);
   }
 });
 
-test('only completed website reports with email request a receipt, after photo metadata',async()=>{
+test('only complete reports notify the team, even without email, after photo metadata',async()=>{
   const api=handler('submit-sighting');
   for(const mode of ['no-email','photo-error','ok','queue-error']){
     const steps=[];
@@ -197,7 +197,7 @@ test('only completed website reports with email request a receipt, after photo m
         delete(){steps.push('delete');return this;},eq(){return this;}
       }),
       storage:{from:()=>({upload:async()=>({error:mode==='photo-error'})})},
-      async rpc(name,params){steps.push([name,params.p_event,params.p_id]);if(mode==='queue-error')throw Error('offline');return {};}
+      async rpc(name,params){steps.push([name,params.p_id]);if(mode==='queue-error')throw Error('offline');return {};}
     };
     const req=new Request('https://example.org',{method:'POST',body:form,headers:{origin:'https://floridaflamingowg.org'}});
     const response=await api(req,{supabaseAdmin:db});
@@ -206,7 +206,73 @@ test('only completed website reports with email request a receipt, after photo m
     }else{
       assert.equal(response.status,200);
       assert.equal((await response.json()).reference,'FFWG-2025-00011');
-      assert.deepEqual(steps,['sightings','sighting_photos',...(mode==='no-email'?[]:[['ffwg_queue_observer_mail','submitted','id']])]);
+      assert.deepEqual(steps,['sightings','sighting_photos',['ffwg_complete_sighting','id'],...(mode==='queue-error'?[['ffwg_complete_sighting','id']]:[])]);
+    }
+  }
+});
+
+test('reviewers can edit the record and add photos but never delete or run an import',async()=>{
+  const admin=handler('admin-api'),edit=handler('admin-sighting-editor');
+  const ctx=actor('reviewer','member');
+  for(const action of ['deleteSighting','commitImport','rollbackImport','validateImport','listImports','addAdmin','updateAdmin']){
+    assert.equal((await admin(post({action,id:'id',role:'owner'}),ctx)).status,403);
+  }
+  assert.equal((await edit(post({action:'deletePhoto',id:'id',photo_id:'photo'}),ctx)).status,403);
+  assert.equal((await edit(post({action:'addPhotos',id:'id'}),ctx)).status,400);
+  const prev=ctx.supabaseAdmin.from;
+  const writes={};
+  ctx.supabaseAdmin.from=table=>table==='admin_allowlist'?prev(table):{
+    update(values){writes[table]=values;return this;},
+    select(){return this;},eq(){return this;},insert(){return {};},
+    order(){return this;},limit(){return {data:[]};},maybeSingle:async()=>({data:{id:'id'}})
+  };
+  assert.equal((await edit(post({action:'updateSighting',id:'id',location_description:'Lagoon',sighting_date:'2026-01-01',flamingo_count:4}),ctx)).status,200);
+  assert.equal(writes.sightings.flamingo_count,4);
+  assert.equal((await admin(post({action:'listContactInquiries'}),ctx)).status,200);
+  assert.equal((await admin(post({action:'updateContactInquiry',id:'id',status:'reviewing'}),ctx)).status,200);
+  assert.equal(writes.contact_inquiries.status,'reviewing');
+});
+
+test('inbox reads use the verified user identity and reject invalid alert IDs',async()=>{
+  const api=handler('admin-api');
+  const ctx=actor('reviewer','signed-in');
+  const calls=[];
+  ctx.supabaseAdmin.rpc=async(name,params)=>{calls.push({name,...params});return {data:{rows:[],unread:0}};};
+  const read=crypto.randomUUID();
+  const payload={action:'teamInbox',read,p_actor:'owner@example.org',p_user:'forged'};
+  assert.equal((await api(post({...payload,read:'bad'}),ctx)).status,400);
+  assert.equal((await api(post(payload),ctx)).status,200);
+  assert.deepEqual(calls,[{name:'ffwg_team_inbox',p_user:'signed-in',p_actor:'reviewer@example.org',p_read:read,p_find:null}]);
+});
+
+test('private links never authorize choosing a sighting or exposing a report',async()=>{
+  const api=handler('observer-followup');
+  for(const mode of ['bad-token','closed','check','empty','ok','empty-photo','replay','error']){
+    const calls=[];
+    const form=new FormData();
+    const request=crypto.randomUUID();
+    form.set('token',mode==='bad-token'?'invalid':'a'.repeat(64));form.set('request',request);
+    form.set('sighting_id','spoofed');form.set('observer_email','wrong@example.org');
+    if(mode==='check')form.set('mode','check');
+    if(mode!=='empty')form.set('message','Here is another detail.');
+    if(mode==='empty-photo')form.set('photos',new File(['wrong'],'x.jpg',{type:'image/jpeg'}));
+    if(mode==='ok')form.set('photos',new File([new Uint8Array([255,216,255,0])],'real.jpg',{type:'image/jpeg'}));
+    const db={
+      storage:{from:()=>({upload:async()=>({})})},
+      async rpc(name,params){
+        calls.push({name,...params});
+        if(name==='ffwg_followup_status')return {data:mode==='closed'?'closed':mode==='replay'?'saved':'ready'};
+        return mode==='error'?{error:{code:'internal'}}:{data:'created'};
+      }
+    };
+    const req=new Request('https://example.org',{method:'POST',body:form,headers:{origin:'https://floridaflamingowg.org'}});
+    const res=await api(req,{supabaseAdmin:db});
+    assert.equal(res.status,{'bad-token':410,closed:410,check:200,empty:400,ok:200,'empty-photo':400,replay:200,error:502}[mode]);
+    assert.equal(calls.filter(c=>c.name==='ffwg_save_followup').length,['ok','error'].includes(mode)?1:0);
+    assert.ok(!JSON.stringify(calls).includes('spoofed')&&!JSON.stringify(calls).includes('a'.repeat(64)));
+    if(mode==='ok'){
+      assert.ok(calls[1].p_photos[0].storage_path.startsWith('followups/'+request+'/'));
+      assert.deepEqual(await res.json(),{ok:true});
     }
   }
 });
