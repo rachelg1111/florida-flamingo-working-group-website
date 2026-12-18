@@ -83,7 +83,7 @@ export function AdminObserverMail({api}:{api:RequestPreview}){
   return <section className="admin-card observer-panel">
     <p className="eyebrow">FFWG SIGHTINGS</p>
     <h2>Observer emails</h2>
-    <p>Review the five emails for website reports with an email address. Opening a report or editing internal notes never sends an email.</p>
+    <p>Review the five emails for website reports with an email address. The private link sends new details or photos to the original report in the dashboard. Opening a report or editing internal notes never sends an email.</p>
     <div className="observer-layout">
       <div className="observer-events" role="group" aria-label="Email previews">
         {events.map(([key,title],i)=><button key={key} aria-pressed={event===key} onClick={()=>setEvent(key)}>

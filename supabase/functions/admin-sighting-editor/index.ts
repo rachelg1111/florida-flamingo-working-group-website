@@ -99,7 +99,6 @@ export default {
         const status = clean(value("status"));
         if (!viewing && !allowedStatuses.includes(status)) return json({ error: "Choose a valid status." }, 400);
         const message = viewing ? "" : clean(value("observer_message"));
-        if (message && admin.role === "reviewer") return json({ error: "Only admins can add a message." }, 403);
         if (message && (message.length > 800 || !["reviewing","needs_info","verified","unverified"].includes(status))) {
           return json({ error: "Invalid observer message." }, 400);
         }
@@ -116,41 +115,39 @@ export default {
       if (action === "updateSighting") {
         const internal_notes = nullableText(value("internal_notes"), 10000);
         const update: Record<string, unknown> = { internal_notes };
-        if (admin.role !== "reviewer") {
-          const sighting_date = validDate(value("sighting_date"));
-          const sighting_time = validTime(value("sighting_time"));
-          const location_description = clean(value("location_description")).slice(0, 500);
-          const flamingo_count = numeric(value("flamingo_count"));
-          const latitude = numeric(value("latitude"));
-          const longitude = numeric(value("longitude"));
+        const sighting_date = validDate(value("sighting_date"));
+        const sighting_time = validTime(value("sighting_time"));
+        const location_description = clean(value("location_description")).slice(0, 500);
+        const flamingo_count = numeric(value("flamingo_count"));
+        const latitude = numeric(value("latitude"));
+        const longitude = numeric(value("longitude"));
 
-          if (!sighting_date) return json({ error: "Enter a valid sighting date." }, 400);
-          if (sighting_time === undefined) return json({ error: "Enter a valid local time." }, 400);
-          if (!location_description) return json({ error: "Enter the sighting location." }, 400);
-          if (!Number.isInteger(flamingo_count) || Number(flamingo_count) < 1 || Number(flamingo_count) > 10000) {
-            return json({ error: "Flamingo count must be a whole number from 1 to 10,000." }, 400);
-          }
-          if ((latitude === null) !== (longitude === null)) {
-            return json({ error: "Enter both latitude and longitude, or leave both blank." }, 400);
-          }
-          if (latitude === undefined || longitude === undefined ||
-              (latitude !== null && (latitude < -90 || latitude > 90)) ||
-              (longitude !== null && (longitude < -180 || longitude > 180))) {
-            return json({ error: "Enter valid coordinates." }, 400);
-          }
-
-          Object.assign(update, {
-            sighting_date,
-            sighting_time,
-            location_description,
-            latitude,
-            longitude,
-            flamingo_count,
-            bands_or_tags: nullableText(value("bands_or_tags")),
-            behavior: nullableText(value("behavior")),
-            notes: nullableText(value("notes")),
-          });
+        if (!sighting_date) return json({ error: "Enter a valid sighting date." }, 400);
+        if (sighting_time === undefined) return json({ error: "Enter a valid local time." }, 400);
+        if (!location_description) return json({ error: "Enter the sighting location." }, 400);
+        if (!Number.isInteger(flamingo_count) || Number(flamingo_count) < 1 || Number(flamingo_count) > 10000) {
+          return json({ error: "Flamingo count must be a whole number from 1 to 10,000." }, 400);
         }
+        if ((latitude === null) !== (longitude === null)) {
+          return json({ error: "Enter both latitude and longitude, or leave both blank." }, 400);
+        }
+        if (latitude === undefined || longitude === undefined ||
+            (latitude !== null && (latitude < -90 || latitude > 90)) ||
+            (longitude !== null && (longitude < -180 || longitude > 180))) {
+          return json({ error: "Enter valid coordinates." }, 400);
+        }
+
+        Object.assign(update, {
+          sighting_date,
+          sighting_time,
+          location_description,
+          latitude,
+          longitude,
+          flamingo_count,
+          bands_or_tags: nullableText(value("bands_or_tags")),
+          behavior: nullableText(value("behavior")),
+          notes: nullableText(value("notes")),
+        });
 
         const { data, error } = await ctx.supabaseAdmin
           .from("sightings")
@@ -167,7 +164,6 @@ export default {
       }
 
       if (action === "addPhotos") {
-        if (admin.role === "reviewer") return json({ error: "Photo changes require an admin role." }, 403);
         if (!isMultipart) return json({ error: "Photo upload data is missing." }, 400);
         const files = body.getAll("photos").filter((entry: unknown) => entry instanceof File && entry.size > 0) as File[];
         const { data: sighting, error: sightingError } = await ctx.supabaseAdmin
